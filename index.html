@@ -58,6 +58,22 @@ p { margin: 0; }
 .strip strong { font-size: 18px; font-weight: 500; letter-spacing: 1px; }
 .strip .rate { font-size: 12px; color: var(--soft); display: block; margin-top: 4px; }
 
+/* live data */
+.live-grid { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 18px; }
+.live-card { background: var(--card); border: 1px solid #e0e1d6; padding: 16px 18px; min-width: 0; }
+.live-card h3 { font-size: 17px; letter-spacing: 1px; margin-bottom: 10px; }
+.live-card h3 small { display: block; font-family: var(--sans); font-size: 12px; color: var(--soft); letter-spacing: 0; }
+.live-body { font-size: 14px; }
+.live-body .big-num { font-family: Georgia, serif; font-size: 30px; color: var(--accent); line-height: 1.3; }
+.live-body .err { border-left: 3px solid var(--accent); padding-left: 10px; color: #7d3523; }
+.live-body .src { font-size: 12px; color: var(--soft); margin-top: 8px; overflow-wrap: anywhere; }
+.wx-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.wx-table th, .wx-table td { text-align: left; padding: 6px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.wx-table th { font-weight: 500; white-space: nowrap; }
+.wx-table .t { color: var(--accent); white-space: nowrap; }
+@media (max-width: 960px) { .live-grid { grid-template-columns: 1fr 1fr; } .live-card.wide { grid-column: 1 / -1; } }
+@media (max-width: 600px) { .live-grid { grid-template-columns: 1fr; } }
+
 /* sections */
 .wrap { max-width: 1240px; margin: auto; padding: 0 28px; }
 .heading { display: flex; justify-content: space-between; align-items: end; gap: 24px; margin: 64px 0 30px; flex-wrap: wrap; }
@@ -175,6 +191,15 @@ dialog h3 { font-size: 20px; }
     <div><span class="label">總花費（估計）</span><strong id="sum-cost">—</strong><span class="rate" id="rate"></span></div>
   </section>
 
+  <section id="live" class="wrap" aria-label="即時資訊">
+    <div class="heading"><div><div class="kicker">LIVE</div><h2>出發前看一眼：天氣、匯率、票價</h2></div><p>每次打開這一頁都重新抓一次；<br>抓不到就把原因寫在卡片上。</p></div>
+    <div class="live-grid">
+      <article class="live-card wide"><h3>天氣預報 <small>美國國家氣象局 NWS</small></h3><div id="live-weather" class="live-body">讀取中…</div></article>
+      <article class="live-card"><h3>新台幣對美元匯率 <small>美國財政部 Fiscal Data</small></h3><div id="live-rate" class="live-body">讀取中…</div></article>
+      <article class="live-card"><h3>第 1 天機票今天的票價 <small>長榮航空官網</small></h3><div id="live-fare" class="live-body">讀取中…</div></article>
+    </div>
+  </section>
+
   <section id="journey" class="wrap">
     <div class="heading"><div><div class="kicker">ITINERARY</div><h2>每天的安排</h2></div><p>點日期切換每天的行程；<br>每個地點都附 Google 地圖連結。</p></div>
     <p class="hint" aria-hidden="true">↔ 左右滑動看全部 14 天</p>
@@ -195,9 +220,10 @@ dialog h3 { font-size: 20px; }
   <div class="row"><button type="button" id="credits-open">照片來源與授權（全部）</button><button type="button" id="csv">下載 Google My Maps 匯入檔（CSV）</button></div>
   <div>照片 <a href="https://commons.wikimedia.org/">Wikimedia Commons</a>（各張照片的作者與授權寫在照片下方）·
     地圖連結 <a href="https://developers.google.com/maps/documentation/urls/get-started">Google Maps URLs</a>（不需要金鑰）·
-    天氣 <a href="https://open-meteo.com/">Open-Meteo</a>（CC BY 4.0）·
+    天氣 <a href="https://www.weather.gov/documentation/services-web-api">美國國家氣象局 NWS API</a>（美國政府公開資料）·
     景點介紹 <a href="https://en.wikivoyage.org/">Wikivoyage</a>（CC BY-SA 4.0）·
-    匯率 <a href="https://frankfurter.dev/">Frankfurter</a></div>
+    匯率 <a href="https://fiscaldata.treasury.gov/datasets/treasury-reporting-rates-exchange/">美國財政部 Treasury Reporting Rates of Exchange</a>（美國政府公開資料）·
+    票價 嘗試讀取 <a href="https://www.evaair.com/">長榮航空官網</a></div>
 </footer>
 
 <dialog id="photo-dialog" aria-label="照片"><button class="x" type="button" aria-label="關閉">×</button><div id="photo-content"></div></dialog>
@@ -366,18 +392,80 @@ $("csv").onclick = () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };
 
-// Exchange rate (Frankfurter): the file's rate, plus today's if reachable.
-let live = null;
+// ---------- live data: read once per page load; on any block, show why and stop (no fallback source) ----------
+async function getData(url, kind) {
+  let r;
+  try { r = await fetch(url, { cache: "no-store" }); }
+  catch (e) { throw new Error(`瀏覽器沒有拿到回應：網站沒有開放其他網頁讀取（CORS 限制），或連線失敗。瀏覽器訊息：${e.message}`); }
+  if (!r.ok) {
+    const why = r.status === 401 ? "（需要金鑰或登入）" : r.status === 403 ? "（拒絕存取）" : r.status === 429 ? "（請求太頻繁）" : "";
+    throw new Error(`網站回應 HTTP ${r.status}${why}`);
+  }
+  return kind === "text" ? r.text() : r.json();
+}
+const showErr = (id, msg, url) => { $(id).innerHTML = `<p class="err">抓不到：${esc(msg)}<br>依設定停在這裡，不改用其他來源。</p><p class="src">嘗試的網址：${esc(url)}</p>`; };
+const nowTw = () => new Date().toLocaleString("zh-TW", { hour12: false });
+
+// Weather: U.S. National Weather Service (api.weather.gov), official, no key.
+const WX_SPOTS = [["西雅圖市中心", 47.61, -122.33], ["韋納奇", 47.42, -120.31], ["塔科馬", 47.25, -122.44],
+  ["雷尼爾山 Paradise", 46.786, -121.735], ["颶風嶺", 47.969, -123.498], ["安吉利斯港", 48.12, -123.43]];
+const WX_NAME = { "Today": "今天白天", "This Afternoon": "今天下午", "Tonight": "今晚", "Overnight": "深夜", "This Morning": "今天上午" };
+const fToC = (f) => Math.round((f - 32) * 5 / 9);
+async function liveWeather() {
+  const rows = [];
+  for (const [label, lat, lng] of WX_SPOTS) {
+    const url = `https://api.weather.gov/points/${lat},${lng}`;
+    try {
+      const pt = await getData(url);
+      const fc = await getData(pt.properties.forecast);
+      const ps = fc.properties.periods.slice(0, 2);
+      rows.push(`<tr><th>${esc(label)}</th>${ps.map((p) => `<td><span class="t">${esc(WX_NAME[p.name] || p.name)} ${p.temperatureUnit === "F" ? fToC(p.temperature) : p.temperature}°C</span><br>${esc(p.shortForecast)}</td>`).join("")}</tr>`);
+    } catch (e) { showErr("live-weather", `${label}：${e.message}`, url); return; }
+  }
+  $("live-weather").innerHTML = `<table class="wx-table">${rows.join("")}</table><p class="src">美國國家氣象局的即時預報（英文原文），${esc(nowTw())} 讀取。旅行日期沒有公開，這裡顯示的是「現在」的預報。</p>`;
+}
+
+// Exchange rate: U.S. Treasury Reporting Rates of Exchange (official, quarterly), no key.
+let officialRate = null;
+async function liveRate() {
+  const url = "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange?filter=country_currency_desc:eq:Taiwan-Dollar&sort=-record_date&page%5Bsize%5D=1";
+  try {
+    const j = await getData(url);
+    const row = j.data && j.data[0];
+    if (!row) throw new Error("回應裡沒有新台幣的匯率資料");
+    officialRate = Number(row.exchange_rate);
+    const fileRate = rate("USD");
+    $("live-rate").innerHTML = `<div class="big-num">1 USD = ${officialRate.toFixed(3)} TWD</div>
+      <p>美國財政部 ${esc(row.record_date)} 公告（每季公告一次，不是銀行即時牌告）。</p>
+      ${fileRate ? `<p class="src">行程預算用的是 1 USD = ${fileRate} TWD；照官方匯率算，總花費約 ${ntd(totalUsd() * officialRate + totalTwd())}。</p>` : ""}`;
+    renderRate();
+  } catch (e) { showErr("live-rate", e.message, url); }
+}
+function totalUsd() { let s = 0; for (const d of trip.days || []) { if (d.stay && d.stay.currency === "USD") s += Number(d.stay.cost || 0); for (const it of d.items || []) if (it.currency === "USD") s += Number(it.cost || 0); } return s; }
+function totalTwd() { let s = 0; for (const d of trip.days || []) { if (d.stay && d.stay.currency === "TWD") s += Number(d.stay.cost || 0); for (const it of d.items || []) if (it.currency === "TWD") s += Number(it.cost || 0); } return s; }
+
+// Fare: try the airline's own site once for Day 1's flight. No login, no sign-up, no booking, no other site.
+async function liveFare() {
+  const flight = sorted((trip.days || []).find((d) => d.day === 1)).find((it) => it.kind === "transit" && /飛機/.test(it.name));
+  const url = "https://booking.evaair.com/flyeva/eva/b2c/booking-online.aspx?lang=zh-tw";
+  const what = flight ? `${esc(flight.name)}` : "第 1 天的飛機";
+  try {
+    const html = await getData(url, "text");
+    const m = html.match(/(?:TWD|NT\$)\s?([\d,]{4,})/);
+    if (!m) throw new Error("網站有回應，但頁面裡沒有可以直接讀取的票價（要先填表查詢，屬於訂票流程）");
+    $("live-fare").innerHTML = `<p>${what}</p><div class="big-num">NT$${esc(m[1])}</div><p class="src">${esc(nowTw())} 從長榮航空官網讀取。</p>`;
+  } catch (e) { $("live-fare").innerHTML = `<p>${what}</p>`; $("live-fare").insertAdjacentHTML("beforeend", `<p class="err">抓不到：${esc(e.message)}<br>依設定停在這裡：不登入、不註冊、不訂票，也不改用其他網站。</p><p class="src">嘗試的網址：${esc(url)}</p>`); }
+}
+
 function renderRate() {
   const cur = trip.country === "JP" ? "JPY" : trip.country === "KR" ? "KRW" : "USD";
   let text = `用檔案裡的匯率：1 ${cur} = ${rate(cur) ?? "?"} TWD`;
-  if (live) text += ` · 今天約 ${live.toFixed(2)}（Frankfurter）`;
+  if (officialRate && cur === "USD") text += ` · 官方季度匯率 ${officialRate.toFixed(3)}`;
   $("rate").textContent = text;
 }
-fetch("https://api.frankfurter.dev/v1/latest?base=USD&symbols=TWD")
-  .then((r) => r.json()).then((j) => { if (j.rates && j.rates.TWD && trip && trip.country === "US") { live = j.rates.TWD; renderRate(); } }).catch(() => {});
 
 init();
+if (trip && typeof trip === "object") { liveWeather(); liveRate(); liveFare(); }
 </script>
 </body>
 </html>
